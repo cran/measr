@@ -21,7 +21,8 @@ if (!identical(Sys.getenv("NOT_CRAN"), "true")) {
         identifier = "resp_id",
         missing = NA,
         method = "optim",
-        backend = "cmdstanr"
+        backend = "cmdstanr",
+        seed = 63277
       )
     )
   )
@@ -203,6 +204,14 @@ test_that("ecpe probabilities are accurate", {
     nrow(ecpe_preds$attribute_probabilities),
     nrow(dcmdata::ecpe_data) * 3
   )
+  expect_equal(
+    ecpe_preds$class_probabilities$resp_id,
+    rep(as.character(dcmdata::ecpe_data$resp_id), each = 2^3)
+  )
+  expect_equal(
+    ecpe_preds$attribute_probabilities$resp_id,
+    rep(as.character(dcmdata::ecpe_data$resp_id), each = 3)
+  )
 
   # extract works (unsaved) -----
   expect_equal(cmds_ecpe_lcdm@respondent_estimates, list())
@@ -286,6 +295,7 @@ test_that("ecpe reliability", {
     names(ecpe_reli$map_reliability$accuracy),
     c(
       "attribute",
+      "threshold",
       "acc",
       "lambda_a",
       "kappa_a",
@@ -299,6 +309,7 @@ test_that("ecpe reliability", {
     names(ecpe_reli$map_reliability$consistency),
     c(
       "attribute",
+      "threshold",
       "consist",
       "lambda_c",
       "kappa_c",
@@ -337,19 +348,55 @@ test_that("ecpe reliability", {
   expect_lt(mean(patt_diff), .01)
   expect_lt(median(patt_diff), .01)
 
+  # the lldcm values do not follow the definition of kappa in Johnson & Sinharay
+  # (2018, Eq. 30), and the tetrachoric correlation for accuracy is not squared
+  map_acc <- dplyr::select(
+    ecpe_reli$map_reliability$accuracy,
+    -c("attribute", "threshold", "kappa_a")
+  )
+  lldcm_acc <- ecpe_lldcm_reli[[2]][1:7] |>
+    dplyr::select(-"kappa.a") |>
+    dplyr::mutate(tetra.a = .data$tetra.a^2)
   map_acc_diff <- abs(
-    round(as.matrix(ecpe_reli$map_reliability$accuracy[, -1]), digits = 4) -
-      round(as.matrix(ecpe_lldcm_reli[[2]][1:7]), digits = 4)
+    round(as.matrix(map_acc), digits = 4) -
+      round(as.matrix(lldcm_acc), digits = 4)
   )
   expect_lt(mean(map_acc_diff), .02)
   expect_lt(median(map_acc_diff), .01)
 
+  # kappa is compared to Eq. 30 calculated from the other lldcm values
+  lldcm_kappa_a <- with(ecpe_lldcm_reli[[2]], {
+    p_true <- (acc - TN.a) / (TP.a - TN.a)
+    p_est <- p_true * TP.a + (1 - p_true) * (1 - TN.a)
+    p_e <- p_true * p_est + (1 - p_true) * (1 - p_est)
+    (acc - p_e) / (1 - p_e)
+  })
+  expect_lt(
+    max(abs(ecpe_reli$map_reliability$accuracy$kappa_a - lldcm_kappa_a)),
+    .01
+  )
+
+  # kappa.c is excluded because the lldcm values do not follow the definition of
+  # kappa in Johnson & Sinharay (2018, Eq. 30). The consistency table is
+  # symmetric, so kappa is equal to Youden's statistic and can be compared to
+  # the lldcm Youden.c values instead.
+  map_con <- dplyr::select(
+    ecpe_reli$map_reliability$consistency,
+    -c("attribute", "threshold", "kappa_c")
+  )
+  lldcm_con <- dplyr::select(ecpe_lldcm_reli[[2]][8:16], -"kappa.c")
   map_con_diff <- abs(
-    round(as.matrix(ecpe_reli$map_reliability$consistency[, -1]), digits = 4) -
-      round(as.matrix(ecpe_lldcm_reli[[2]][8:16]), digits = 4)
+    round(as.matrix(map_con), digits = 4) -
+      round(as.matrix(lldcm_con), digits = 4)
   )
   expect_lt(mean(map_con_diff), .01)
   expect_lt(median(map_con_diff), .01)
+
+  kappa_c_diff <- abs(
+    ecpe_reli$map_reliability$consistency$kappa_c -
+      ecpe_lldcm_reli[[2]]$Youden.c
+  )
+  expect_lt(max(kappa_c_diff), .01)
 
   eap_diff <- abs(
     round(as.matrix(ecpe_reli$eap_reliability[, -1]), digits = 4) -
@@ -400,15 +447,16 @@ test_that("ecpe reliability", {
 
   # reliability thresholds -----
   expect_equal(ecpe_reli$pattern_reliability, ecpe_reli8$pattern_reliability)
-  expect_equal(ecpe_reli$eap_reliability, ecpe_reli$eap_reliability)
-  expect_false(identical(
-    ecpe_reli$map_reliability$accuracy,
-    ecpe_reli8$map_reliability$accuracy
-  ))
-  expect_false(identical(
-    ecpe_reli$map_reliability$consistency,
-    ecpe_reli8$map_reliability$consistency
-  ))
+  expect_equal(ecpe_reli$eap_reliability, ecpe_reli8$eap_reliability)
+  # exclude the threshold column, which always differs
+  expect_false(isTRUE(all.equal(
+    dplyr::select(ecpe_reli$map_reliability$accuracy, -"threshold"),
+    dplyr::select(ecpe_reli8$map_reliability$accuracy, -"threshold")
+  )))
+  expect_false(isTRUE(all.equal(
+    dplyr::select(ecpe_reli$map_reliability$consistency, -"threshold"),
+    dplyr::select(ecpe_reli8$map_reliability$consistency, -"threshold")
+  )))
 })
 
 test_that("m2 calculation is correct", {
@@ -442,18 +490,30 @@ test_that("mcmc requirements error", {
 
 test_that("read/write with cmdstanr", {
   dir <- withr::local_tempdir()
-  file <- fs::file_temp(tmp_dir = dir)
+  file <- tempfile(tmpdir = dir)
 
   # writing -----
   suppressMessages(
     write_measrfit(cmds_ecpe_lcdm, file = file)
   )
-  expect_true(fs::file_exists(fs::path_ext_set(file, "rds")))
-  expect_true(fs::file_exists(fs::path_ext_set(paste0(file, "-1"), "csv")))
+  expect_true(file.exists(paste0(file, ".rds")))
+
+  # cmdstanr >= 0.9.0.9002 zero-pads the chain id (e.g., `-01.csv`)
+  csv_file <- cmds_ecpe_lcdm@model$output_files()
+  expect_length(csv_file, 1)
+  expect_true(file.exists(csv_file))
   expect_identical(
-    cmds_ecpe_lcdm@model$output_files(),
-    as.character(fs::path_ext_set(paste0(file, "-1"), "csv"))
+    normalize_dir(dirname(csv_file)),
+    normalize_dir(dirname(file))
   )
+  expect_match(
+    basename(csv_file),
+    paste0("^", basename(file), "-0?1\\.csv$")
+  )
+
+  # writing again does not move the already saved output files
+  expect_no_message(write_measrfit(cmds_ecpe_lcdm, file = file))
+  expect_identical(cmds_ecpe_lcdm@model$output_files(), csv_file)
 
   # read with new specs -----
   clean_data <- rdcmchecks::clean_data(
@@ -470,7 +530,7 @@ test_that("read/write with cmdstanr", {
   )
 
   check_fit <- check_previous_fit(
-    file = fs::path_ext_set(file, "rds"),
+    file = paste0(file, ".rds"),
     dcm_spec = ecpe_spec,
     clean_data = clean_data,
     stan_mthd = optim(),

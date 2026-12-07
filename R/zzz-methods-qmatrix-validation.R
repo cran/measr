@@ -1,8 +1,15 @@
 #' Q-matrix validation
 #'
+#' @description
 #' Calculate Q-matrix validation metrics for a fitted model objects using
 #' methods described by de la Torre and Chiu (2016). See details for additional
 #' information.
+#'
+#' # Methods
+#' `qmatrix_validation()` is an S7 generic with methods available for the
+#' following classes:
+#'
+#' `r doclisting::methods_list("qmatrix_validation")`
 #'
 #' @param x A [measrdcm][dcm_estimate()] object.
 #' @param pvaf_threshold The threshold for proportion of variance accounted for
@@ -88,9 +95,8 @@ S7::method(qmatrix_validation, measrdcm) <- function(
   if (ncol(x@model_spec@qmatrix) == 1) {
     rlang::abort(
       "error_bad_method",
-      message = glue::glue(
-        "The Q-matrix validation method can ",
-        "only be applied to assessments ",
+      message = paste(
+        "The Q-matrix validation method can only be applied to assessments",
         "measuring more than one attribute."
       )
     )
@@ -273,13 +279,13 @@ S7::method(qmatrix_validation, measrdcm) <- function(
     dplyr::mutate(
       original_specification = vapply(
         X = .data$original_specification,
-        FUN = \(dat) paste0("[", paste(dat[1, ], collapse = ", "), "]"),
+        FUN = \(dat) format_profiles(dat[1, ], sep = ", "),
         FUN.VALUE = character(1),
         USE.NAMES = FALSE
       ),
       empirical_specification = vapply(
         X = .data$empirical_specification,
-        FUN = \(dat) paste0("[", paste(dat[1, ], collapse = ", "), "]"),
+        FUN = \(dat) format_profiles(dat[1, ], sep = ", "),
         FUN.VALUE = character(1),
         USE.NAMES = FALSE
       ),

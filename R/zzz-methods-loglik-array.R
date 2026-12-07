@@ -1,9 +1,15 @@
 #' Extract the log-likelihood of an estimated model
 #'
-#' The `loglik_array()` methods for [measrdcm][dcm_estimate()] objects
-#' calculates the log-likelihood for an estimated model via the generated
-#' quantities functionality in *Stan* and returns the draws of the `log_lik`
-#' parameter.
+#' @description
+#' `loglik_array()` calculates the log-likelihood for an estimated model via
+#' the generated quantities functionality in *Stan* and returns the draws of
+#' the `log_lik` parameter.
+#'
+#' # Methods
+#' `loglik_array()` is an S7 generic with methods available for the following
+#' classes:
+#'
+#' `r doclisting::methods_list("loglik_array")`
 #'
 #' @param model A [measrdcm][dcm_estimate()] object.
 #' @param ... Unused. For future extensions.
@@ -27,20 +33,12 @@ loglik_array <- S7::new_generic("loglik_array", "model")
 
 
 S7::method(loglik_array, measrdcm) <- function(model) {
-  stan_data <- stan_data(model)
-  stan_draws <- get_draws(model, vars = c("log_Vc", "pi"))
-  stan_args <- default_stan_args(model@backend, gqs(), draws = stan_draws)
-  stan_args$data <- stan_data
-
-  stan_function_call <- stan_call(
-    backend = model@backend,
-    method = gqs(),
-    code = dcmstan::stan_code(dcmstan::generated_quantities(loglik = TRUE)),
-    args = stan_args,
+  mod <- run_gqs(
+    model,
+    draws = get_draws(model, vars = c("log_Vc", "pi")),
+    data = stan_data(model),
+    quantities = list(loglik = TRUE),
     precompiled = stanmodels$gqs_loglik
-  )
-  out <- capture.output( #nolint
-    mod <- do.call(stan_function_call$call_function, stan_function_call$args)
   )
 
   extract_stan_draws(
@@ -65,16 +63,6 @@ calc_loglik <- S7::new_generic(
     S7::S7_dispatch()
   }
 )
-
-S7::method(calc_loglik, list(rstan, optim)) <-
-  function(backend, method, model) {
-    model@model$value
-  }
-
-S7::method(calc_loglik, list(cmdstanr, optim)) <-
-  function(backend, method, model) {
-    model@model$lp()
-  }
 
 S7::method(calc_loglik, list(stanbackend, stanmethod)) <-
   function(backend, method, model) {

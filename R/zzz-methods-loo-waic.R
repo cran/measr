@@ -45,11 +45,12 @@ loo::loo_compare
   }
 
   if (S7::S7_inherits(x@method, optim)) {
+    arg <- rlang::caller_arg(x) # nolint: object_usage_linter.
     cli::cli_abort(
-      glue::glue(
-        "{{.arg {rlang::caller_arg(x)}}} must be estimated with ",
-        "a method that supports posterior distributions ",
-        "(e.g., \"mcmc\", \"variational\") to estimate the LOO"
+      paste(
+        "{.arg {arg}} must be estimated with a method that supports",
+        "posterior distributions (e.g., \"mcmc\", \"variational\") to",
+        "estimate the LOO"
       )
     )
   }
@@ -66,11 +67,12 @@ loo::loo_compare
   }
 
   if (S7::S7_inherits(x@method, optim)) {
+    arg <- rlang::caller_arg(x) # nolint: object_usage_linter.
     cli::cli_abort(
-      glue::glue(
-        "{{.arg {rlang::caller_arg(x)}}} must be estimated with ",
-        "a method that supports posterior distributions ",
-        "(e.g., \"mcmc\", \"variational\") to estimate the WAIC"
+      paste(
+        "{.arg {arg}} must be estimated with a method that supports",
+        "posterior distributions (e.g., \"mcmc\", \"variational\") to",
+        "estimate the WAIC"
       )
     )
   }
@@ -86,7 +88,10 @@ loo::loo_compare
 #'   the objects passed for comparison.
 #'
 #' @return For `loo_compare()`, the criterion comparison returned by
-#'  [loo::loo_compare()].
+#'  [loo::loo_compare()], unmodified. Models are labeled with `model_names`.
+#'  Beginning with loo 2.10.0, this is a data frame with a `model` column and
+#'  additional diagnostic columns (e.g., `p_worse`); earlier versions of loo
+#'  return a matrix with the model names as row names.
 #' @rdname loo-waic
 #' @export
 `loo_compare.measr::measrdcm` <- function(
@@ -95,34 +100,15 @@ loo::loo_compare
   criterion = c("loo", "waic"),
   model_names = NULL
 ) {
-  dots <- rlang::dots_list(..., .named = TRUE)
-  dots_check <- vapply(dots, S7::S7_inherits, logical(1), class = measrdcm)
-  if (!all(dots_check)) {
-    msg <- paste(
-      "{.arg {cli::cli_vec(names(dots)[!dots_check])}} must",
-      "{?be a/be a/all be} {.cls measrdcm} object{?s}"
-    )
-    cli::cli_abort(msg)
-  }
-  all_models <- c(list(x), dots)
-
+  models <- collect_models(
+    x,
+    ...,
+    model_names = model_names,
+    x_arg = rlang::caller_arg(x)
+  )
   criterion <- rlang::arg_match(criterion, values = c("loo", "waic"))
-  check_character(model_names, allow_null = TRUE)
 
-  if (is.null(model_names)) {
-    model_names <- c(rlang::caller_arg(x), names(dots))
-  } else if (length(model_names) != length(all_models)) {
-    rdcmchecks::abort_bad_argument(
-      arg = "model_names",
-      must = glue::glue(
-        "be of length {length(all_models)}, ",
-        "the same as the number of models provided"
-      ),
-      not = length(model_names)
-    )
-  }
-
-  all_models <- rlang::set_names(all_models, model_names)
+  all_models <- rlang::set_names(models$models, models$model_names)
   crit_list <- lapply(all_models, find_criterion, criterion = criterion)
   loo::loo_compare(crit_list)
 }
@@ -133,8 +119,5 @@ find_criterion <- function(model, criterion) {
     return(model@criteria[[criterion]])
   }
 
-  out <- utils::capture.output( # nolint
-    crit <- do.call(criterion, list(x = model))
-  )
-  crit
+  withr::with_output_sink(nullfile(), do.call(criterion, list(x = model)))
 }

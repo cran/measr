@@ -17,6 +17,14 @@ test_that("returned predictions have correct dimensions and names", {
   )
   expect_equal(nrow(mod_preds$class_probabilities), nrow(dina_data))
   expect_equal(nrow(mod_preds$attribute_probabilities), nrow(dina_data))
+  expect_equal(
+    mod_preds$class_probabilities$resp_id,
+    as.character(dina_data$resp_id)
+  )
+  expect_equal(
+    mod_preds$attribute_probabilities$resp_id,
+    as.character(dina_data$resp_id)
+  )
 
   mod_preds <- score(rstn_dina, summary = TRUE)
   expect_equal(
@@ -39,6 +47,15 @@ test_that("returned predictions have correct dimensions and names", {
     nrow(mod_preds$attribute_probabilities),
     nrow(dina_data) * num_att
   )
+  expect_equal(
+    mod_preds$class_probabilities$resp_id,
+    rep(as.character(dina_data$resp_id), each = 2^num_att)
+  )
+  expect_equal(
+    mod_preds$attribute_probabilities$resp_id,
+    rep(as.character(dina_data$resp_id), each = num_att)
+  )
+
   expect_true(all(mod_preds$class_probabilities$class %in% prof_labs$class))
   expect_true(all(
     mod_preds$attribute_probabilities$attribute %in%
@@ -120,4 +137,118 @@ test_that("dina probabilities are accurate", {
 
   expect_lt(abs(mean(attr_diff$diff)), .03)
   expect_lt(abs(median(attr_diff$diff)), .03)
+})
+
+test_that("score new data", {
+  newdata_10 <- dplyr::slice_sample(dina_data, n = 10) |>
+    dplyr::mutate(id = paste0("nd_", seq_len(dplyr::n()))) |>
+    dplyr::select("id", dplyr::starts_with("item_"))
+
+  mod_preds <- score(
+    rstn_dina,
+    newdata = newdata_10,
+    identifier = "id",
+    summary = FALSE
+  )
+
+  expect_equal(nrow(newdata_10), nrow(mod_preds$class_probabilities))
+  expect_equal(nrow(newdata_10), nrow(mod_preds$attribute_probabilities))
+  expect_equal(mod_preds$class_probabilities$id, newdata_10$id)
+  expect_equal(mod_preds$attribute_probabilities$id, newdata_10$id)
+})
+
+test_that("score new data", {
+  newdata_10 <- dplyr::slice_sample(dina_data, n = 10) |>
+    dplyr::mutate(id = paste0("nd_", seq_len(dplyr::n()))) |>
+    dplyr::select("id", dplyr::starts_with("item_"))
+
+  mod_preds <- score(
+    rstn_dina,
+    newdata = newdata_10,
+    identifier = "id",
+    summary = FALSE
+  )
+
+  expect_equal(nrow(newdata_10), nrow(mod_preds$class_probabilities))
+  expect_equal(nrow(newdata_10), nrow(mod_preds$attribute_probabilities))
+  expect_equal(mod_preds$class_probabilities$id, newdata_10$id)
+  expect_equal(mod_preds$attribute_probabilities$id, newdata_10$id)
+})
+
+test_that("score 1 row", {
+  newdata_1 <- dplyr::slice_sample(dina_data, n = 1) |>
+    dplyr::mutate(
+      person = dcmdata::generate_ids(n = 1, character = 5, prop_numeric = .5)
+    ) |>
+    dplyr::select("person", dplyr::starts_with("item_"))
+
+  mod_preds <- score(
+    rstn_dina,
+    newdata = newdata_1,
+    identifier = "person",
+    summary = FALSE
+  )
+
+  expect_equal(nrow(newdata_1), nrow(mod_preds$class_probabilities))
+  expect_equal(nrow(newdata_1), nrow(mod_preds$attribute_probabilities))
+  expect_equal(
+    mod_preds$class_probabilities$person,
+    as.character(newdata_1$person)
+  )
+  expect_equal(
+    mod_preds$attribute_probabilities$person,
+    as.character(newdata_1$person)
+  )
+})
+
+test_that("score new data ignores cached respondent estimates", {
+  mod <- rstn_dina_scored
+
+  newdata_10 <- dplyr::slice_sample(dina_data, n = 10) |>
+    dplyr::mutate(id = paste0("nd_", seq_len(dplyr::n()))) |>
+    dplyr::select("id", dplyr::starts_with("item_"))
+
+  mod_preds <- score(
+    mod,
+    newdata = newdata_10,
+    identifier = "id",
+    summary = TRUE
+  )
+
+  num_att <- length(mod@model_spec@qmatrix_meta$attribute_names)
+  expect_equal(
+    colnames(mod_preds$class_probabilities),
+    c("id", "class", "probability")
+  )
+  expect_equal(
+    colnames(mod_preds$attribute_probabilities),
+    c("id", "attribute", "probability")
+  )
+  expect_equal(
+    nrow(mod_preds$class_probabilities),
+    nrow(newdata_10) * 2^num_att
+  )
+  expect_equal(
+    nrow(mod_preds$attribute_probabilities),
+    nrow(newdata_10) * num_att
+  )
+  expect_equal(
+    mod_preds$class_probabilities$id,
+    rep(newdata_10$id, each = 2^num_att)
+  )
+  expect_equal(
+    mod_preds$attribute_probabilities$id,
+    rep(newdata_10$id, each = num_att)
+  )
+})
+
+test_that("stored optim estimates do not check probs", {
+  mod <- rstn_dina_scored
+
+  expect_no_warning(preds <- score(mod, probs = c(0.1, 0.9)))
+  expect_identical(preds, mod@respondent_estimates)
+  expect_no_warning(
+    same <- add_respondent_estimates(mod, probs = c(0.1, 0.9))
+  )
+  expect_identical(same, mod)
 })

@@ -200,13 +200,52 @@ create_reli_list <- function(
   return(ret_list)
 }
 
+# Classification statistics for each attribute
+#
+# `tbl` is a 2 x 2 x attribute array of joint classification probabilities.
+# Returns a tibble with one row per attribute: the agreement rate, followed by
+# the statistics in `reli_stat_names`. When `zero_small` is `TRUE`, cells below
+# 1e-10 are set to 0 first. When `square_tetra` is `TRUE`, the tetrachoric
+# correlation is squared.
+reli_stat_names <- c("lambda", "kappa", "youden", "tetra", "tp", "tn")
+
+reli_table_stats <- function(tbl, zero_small = FALSE, square_tetra = FALSE) {
+  stats <- apply(tbl, 3, function(m) {
+    if (zero_small) {
+      m[m < 1e-10] <- 0
+    }
+    agreement <- sum(diag(m)) / sum(m)
+    tp <- m[2, 2] / sum(m[, 2])
+    tn <- m[1, 1] / sum(m[, 1])
+    mx <- max(apply(m / sum(m), 2, sum))
+    tetra <- tetrachoric_2x2(m)
+    c(
+      agreement = agreement,
+      lambda = (agreement - mx) / (1 - mx),
+      kappa = cohens_kappa(m),
+      youden = tp + tn - 1,
+      tetra = if (square_tetra) tetra^2 else tetra,
+      tp = tp,
+      tn = tn
+    )
+  })
+
+  tibble::as_tibble(t(stats), rownames = "attribute")
+}
+
+# Johnson & Sinharay (2018, Eq. 30)
+cohens_kappa <- function(m) {
+  m <- m / sum(m)
+  chance <- sum(rowSums(m) * colSums(m))
+  (sum(diag(m)) - chance) / (1 - chance)
+}
+
 reli_list <- function(model, threshold) {
   n_resp <- length(model@data$respondent_names)
   n_att <- length(model@model_spec@qmatrix_meta$attribute_names)
   n_class <- nrow(create_profiles(model@model_spec))
   profile_vec <- create_profiles(model@model_spec) |>
     as.matrix() |>
-    t() |>
     as.vector()
   class_att <- double(n_class * n_att)
 
@@ -285,4 +324,123 @@ reli_list <- function(model, threshold) {
   )
 
   return(res)
+}
+
+validate_threshold <- function(
+  threshold,
+  att_names,
+  call = rlang::caller_env()
+) {
+  for (i in seq_along(threshold)) {
+    check_number_decimal(threshold[i], arg = "threshold", call = call)
+  }
+
+  if (length(threshold) == 1) {
+    threshold <- rep(threshold, length(att_names))
+  } else if (length(threshold) != length(att_names)) {
+    msg <- cli::cli_fmt(
+      cli::cli_text(
+        "{.arg threshold} must be length 1 or ",
+        "{length(att_names)} (the number of attributes), ",
+        "not {length(threshold)}"
+      )
+    )
+    cli::cli_abort(msg, call = call)
+  }
+
+  if (is.null(names(threshold))) {
+    threshold <- rlang::set_names(threshold, att_names)
+  } else if (!identical(sort(att_names), sort(names(threshold)))) {
+    bad_names <- setdiff(names(threshold), att_names) # nolint
+    msg <- cli::cli_fmt(
+      cli::cli_text(
+        "{.arg threshold} contains unknown attribute names: ",
+        "{cli::cli_vec(bad_names)}"
+      )
+    )
+    cli::cli_abort(msg, call = call)
+  }
+
+  threshold[att_names]
+}
+
+check_reli_threshold <- function(
+  reli,
+  threshold,
+  hint,
+  call = rlang::caller_env()
+) {
+  map_acc <- reli$map_reliability$accuracy
+  if (!"threshold" %in% names(map_acc)) {
+    return(invisible(TRUE))
+  }
+
+  stored <- rlang::set_names(map_acc$threshold, map_acc$attribute)
+  if (isTRUE(all.equal(stored[names(threshold)], threshold))) {
+    return(invisible(TRUE))
+  }
+
+  cli::cli_warn(
+    c(
+      "!" = paste(
+        "The stored reliability information was calculated with a different",
+        "{.arg threshold} than the one requested."
+      ),
+      "i" = "Returning the stored results.",
+      "i" = hint
+    ),
+    call = call
+  )
+  invisible(FALSE)
+}
+
+# Tetrachoric correlation for a 2 x 2 table of counts or proportions. This
+# follows `psych::tetrachoric()` for a 2 x 2 table: if the table holds counts
+# (sums to more than 1), empty cells are replaced with `correct`, the
+# thresholds are set from the marginal proportions, and the correlation is
+# the maximum likelihood estimate given the thresholds. Unlike psych, empty
+# cells in a table of proportions contribute nothing to the likelihood (rather
+# than `0 * log(0) = NaN`), so the estimate approaches -1 or 1 as it should.
+tetrachoric_2x2 <- function(tab, correct = 0.5) {
+  if (anyNA(tab) || sum(tab) <= 0) {
+    return(NA_real_)
+  }
+  if (sum(tab) > 1 && min(tab) == 0 && correct > 0) {
+    tab[tab == 0] <- correct
+  }
+
+  tab <- tab / sum(tab)
+  row_cut <- stats::qnorm(colSums(tab))[1]
+  col_cut <- stats::qnorm(rowSums(tab))[1]
+
+  neg_loglik <- function(rho) {
+    p11 <- pbvnorm(row_cut, col_cut, rho)
+    p <- matrix(0, 2, 2)
+    p[1, 1] <- p11
+    p[2, 1] <- stats::pnorm(row_cut) - p11
+    p[1, 2] <- stats::pnorm(col_cut) - p11
+    p[2, 2] <- 1 - stats::pnorm(row_cut) - p[1, 2]
+    p <- pmax(p, .Machine$double.xmin)
+    -sum(tab[tab > 0] * log(p[tab > 0]))
+  }
+
+  stats::optimize(neg_loglik, interval = c(-1, 1))$minimum
+}
+
+# Standard bivariate normal CDF, P(X <= h, Y <= k) with correlation `rho`.
+# Uses Phi2(h, k, rho) = Phi(h) * Phi(k) + integral from 0 to rho of
+# phi2(h, k, r) dr, with r = sin(theta) so the integrand is bounded as rho
+# approaches -1 or 1.
+pbvnorm <- function(h, k, rho) {
+  independent <- stats::pnorm(h) * stats::pnorm(k)
+  if (!is.finite(h) || !is.finite(k) || rho == 0) {
+    return(independent)
+  }
+
+  integrand <- function(theta) {
+    exp(-(h^2 + k^2 - 2 * h * k * sin(theta)) / (2 * cos(theta)^2))
+  }
+  integral <- stats::integrate(integrand, 0, asin(rho), rel.tol = 1e-10)
+
+  independent + integral$value / (2 * pi)
 }

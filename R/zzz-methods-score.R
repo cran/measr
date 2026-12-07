@@ -1,15 +1,22 @@
 #' Posterior draws of respondent proficiency
 #'
+#' @description
 #' Calculate posterior draws of respondent proficiency. Optionally retain all
 #' posterior draws or return only summaries of the distribution for each
 #' respondent.
 #'
-#' @param x An estimated model (e.g., from [dcm_estimate()].
+#' # Methods
+#' `score()` is an S7 generic with methods available for the following
+#' classes:
+#'
+#' `r doclisting::methods_list("score")`
+#'
+#' @param x An estimated model (e.g., from [dcm_estimate()]).
 #' @param newdata Optional new data. If not provided, the data used to estimate
 #'   the model is scored. If provided, `newdata` should be a data frame with 1
 #'   row per respondent and 1 column per item. All items that appear in
 #'   `newdata` should appear in the data used to estimate `x`.
-#' @param missing An `R` expression specifying how missing data in `data` is
+#' @param missing An `R` expression specifying how missing data in `newdata` is
 #'   coded (e.g., `NA`, `"."`, `-99`, etc.). The default is `NA`.
 #' @param identifier Optional. Variable name of a column in `newdata` that
 #'   contains respondent identifiers. `NULL` (the default) indicates that no
@@ -82,59 +89,51 @@ S7::method(score, measrdcm) <-
     # check for existing scores ------------------------------------------------
     check_bool(force)
     check_bool(summary)
-    if (!rlang::is_empty(x@respondent_estimates) && !force && summary) {
-      return(x@respondent_estimates)
-    }
-
-    # check arguments ----------------------------------------------------------
     for (i in seq_along(probs)) {
       check_number_decimal(probs[i], min = 0, max = 1, arg = "probs")
     }
 
+    if (
+      !rlang::is_empty(x@respondent_estimates) &&
+        is.null(newdata) &&
+        !force &&
+        summary
+    ) {
+      check_score_probs(
+        x@respondent_estimates,
+        probs,
+        method = x@method,
+        hint = "To recalculate, use {.code force = TRUE}."
+      )
+      return(x@respondent_estimates)
+    }
+
     if (!is.null(newdata)) {
-      check_string(identifier, allow_null = TRUE)
-      missing <- rdcmchecks::check_missing(missing)
-      clean_data <- rdcmchecks::clean_data(
-        newdata,
-        identifier = identifier,
+      clean_data <- clean_newdata(
+        x,
+        newdata = newdata,
         missing = missing,
-        cleaned_qmatrix = list(
-          clean_qmatrix = x@model_spec@qmatrix,
-          attribute_names = x@model_spec@qmatrix_meta$attribute_names,
-          item_identifier = x@model_spec@qmatrix_meta$item_identifier,
-          item_names = x@model_spec@qmatrix_meta$item_names
-        ),
-        valid_names = x@data$item_names,
-        arg_qmatrix = "x"
+        identifier = identifier
       )
     } else {
       clean_data <- x@data
     }
 
     # run generated quantities -------------------------------------------------
-    stan_data <- stan_data(x, clean_data = clean_data)
-    stan_draws <- get_draws(x, vars = c("log_Vc", "pi"))
-    stan_args <- default_stan_args(x@backend, gqs(), draws = stan_draws)
-    stan_args$data <- stan_data
-
-    stan_function_call <- stan_call(
-      backend = x@backend,
-      method = gqs(),
-      code = dcmstan::stan_code(
-        dcmstan::generated_quantities(probabilities = TRUE)
-      ),
-      args = stan_args,
+    mod <- run_gqs(
+      x,
+      draws = get_draws(x, vars = c("log_Vc", "pi")),
+      data = stan_data(x, clean_data = clean_data),
+      quantities = list(probabilities = TRUE),
       precompiled = stanmodels$gqs_probs
-    )
-    out <- utils::capture.output( # nolint
-      mod <- do.call(stan_function_call$call_function, stan_function_call$args)
     )
 
     # get mastery information --------------------------------------------------
     res_list <- calculate_probs(
       model = x,
       gq = mod,
-      resp_id = clean_data$respondent_identifier
+      resp_id = clean_data$respondent_identifier,
+      resp_names = clean_data$respondent_names
     )
 
     # return results -----------------------------------------------------------

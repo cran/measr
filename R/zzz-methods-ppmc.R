@@ -1,9 +1,16 @@
 #' Posterior predictive model checks for assessing model fit
 #'
+#' @description
 #' For models estimated with a method that results in posterior distributions
 #' (e.g., "mcmc", "variational"), use the posterior distributions to compute
 #' expected distributions for fit statistics and compare to values in the
 #' observed data.
+#'
+#' # Methods
+#' `fit_ppmc()` is an S7 generic with methods available for the following
+#' classes:
+#'
+#' `r doclisting::methods_list("fit_ppmc")`
 #'
 #' @param x An estimated model object (e.g., from [dcm_estimate()]).
 #' @param model_fit The posterior predictive model checks to compute for an
@@ -152,7 +159,7 @@ dcm_item_ppmc <- c("conditional_prob", "odds_ratio", "pvalue")
 #' as described by Thompson (2019). We can also calculate the odds ratio for
 #' each pair of items (`item_fit = "odds_ratio"`) as described by Park et al.
 #' (2015) and Sinharay et al. (2006).
-#' @name fit_ppmc
+#' @rdname fit_ppmc
 S7::method(fit_ppmc, measrdcm) <- function(
   x,
   model_fit = NULL,
@@ -224,25 +231,19 @@ S7::method(fit_ppmc, measrdcm) <- function(
     sample(seq_len(total_draws), size = ndraws)
   }
 
-  stan_data <- stan_data(x)
   stan_draws <- get_draws(x, vars = c("log_Vc", "pi")) |>
     posterior::merge_chains() |>
     posterior::subset_draws(draw = keep_draws)
-  stan_args <- default_stan_args(x@backend, gqs(), draws = stan_draws)
-  stan_args$data <- stan_data
-  precomp <- if (need_probs) stanmodels$gqs_ppmc_probs else stanmodels$gqs_ppmc
-
-  stan_function_call <- stan_call(
-    backend = x@backend,
-    method = gqs(),
-    code = dcmstan::stan_code(
-      dcmstan::generated_quantities(ppmc = TRUE, probabilities = need_probs)
-    ),
-    args = stan_args,
-    precompiled = precomp
-  )
-  out <- capture.output( # nolint
-    mod <- do.call(stan_function_call$call_function, stan_function_call$args)
+  mod <- run_gqs(
+    x,
+    draws = stan_draws,
+    data = stan_data(x),
+    quantities = list(ppmc = TRUE, probabilities = need_probs),
+    precompiled = if (need_probs) {
+      stanmodels$gqs_ppmc_probs
+    } else {
+      stanmodels$gqs_ppmc
+    }
   )
 
   post_data <- extract_stan_draws(
@@ -332,21 +333,16 @@ S7::method(fit_ppmc, measrdcm) <- function(
 
 # ppmc stats -------------------------------------------------------------------
 ppmc_raw_score <- function(spec, obs, post, probs, return_draws, ...) {
-  raw_score_post <- dtplyr::lazy_dt(post) |>
-    dplyr::summarize(raw_score = sum(.data$value), .by = c("resp", ".draw")) |>
-    dplyr::count(.data$.draw, .data$raw_score) |>
-    tibble::as_tibble() |>
-    tidyr::complete(
-      .data$.draw,
-      raw_score = 0:nrow(spec@qmatrix),
-      fill = list(n = 0L)
-    )
+  raw_score_post <- raw_score_counts(
+    resp = post$resp,
+    draw = post$.draw,
+    score = post$value,
+    max_score = nrow(spec@qmatrix)
+  )
 
   exp_raw_scores <- raw_score_post |>
     dplyr::summarize(exp_resp = mean(.data$n), .by = "raw_score") |>
-    dplyr::mutate(
-      exp_resp = sapply(.data$exp_resp, function(.x) max(.x, 0.0001))
-    )
+    dplyr::mutate(exp_resp = pmax(.data$exp_resp, 0.0001))
 
   chisq_ppmc <- raw_score_post |>
     dplyr::left_join(
@@ -418,7 +414,7 @@ ppmc_conditional_prob <- function(
 ) {
   all_profiles <- profile_labels(spec)
 
-  obs_class <- resp_prob |>
+  class_probs <- resp_prob |>
     dplyr::mutate(dplyr::across(
       dplyr::where(posterior::is_rvar),
       ~ lapply(.x, function(x) {
@@ -439,28 +435,18 @@ ppmc_conditional_prob <- function(
     dplyr::rename_with(function(x) {
       x <- sub("_x", "", x)
       x <- sub("\\[[0-9,]*\\]_", "", x)
-    }) |>
-    tidyr::pivot_longer(
-      cols = -c("resp_id", ".chain", ".iteration", ".draw"),
-      names_to = "class_label",
-      values_to = "prob"
-    ) |>
-    dtplyr::lazy_dt() |>
-    dplyr::mutate(
-      max_class = .data$prob == max(.data$prob),
-      .by = c(".draw", "resp_id")
-    ) |>
-    dplyr::filter(.data$max_class) |>
-    dplyr::group_by(.data$.draw, .data$resp_id) |>
-    dplyr::slice_sample(n = 1) |>
-    dplyr::ungroup() |>
-    dplyr::left_join(
-      all_profiles,
-      by = c("class_label" = "class"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::select(".draw", "resp_id", class = "class_id") |>
-    tibble::as_tibble()
+    })
+
+  # most likely class for each respondent in each draw
+  prob_mat <- class_probs |>
+    dplyr::select(-c("resp_id", ".chain", ".iteration", ".draw")) |>
+    as.matrix()
+  class_label <- colnames(prob_mat)[which_max_random(prob_mat)]
+  obs_class <- tibble::tibble(
+    .draw = class_probs$.draw,
+    resp_id = class_probs$resp_id,
+    class = all_profiles$class_id[match(class_label, all_profiles$class)]
+  )
 
   obs_cond_pval <- obs |>
     dplyr::mutate(
@@ -529,7 +515,7 @@ ppmc_conditional_prob <- function(
               dplyr::slice_sample(n = return_draws) |>
               dplyr::pull("pi")
           }),
-          nm = glue::glue("{i}_{c}")
+          nm = paste0(.data$i, "_", .data$c)
         ),
         .before = "ppp"
       )
@@ -604,7 +590,7 @@ ppmc_odds_ratio <- function(spec, obs, post, probs, return_draws, ...) {
               dplyr::slice_sample(n = return_draws) |>
               dplyr::pull("or")
           }),
-          nm = glue::glue("{item_1}_{item_2}")
+          nm = paste0(.data$item_1, "_", .data$item_2)
         )
       )
   } else {
@@ -665,7 +651,7 @@ ppmc_pvalue <- function(spec, obs, post, probs, return_draws, ...) {
               dplyr::slice_sample(n = return_draws) |>
               dplyr::pull("pvalue")
           }),
-          nm = glue::glue("{item}")
+          nm = as.character(.data$item)
         )
       )
   } else {
@@ -675,4 +661,58 @@ ppmc_pvalue <- function(spec, obs, post, probs, return_draws, ...) {
   pval_res |>
     dplyr::select(-"item") |>
     dplyr::rename(!!spec@qmatrix_meta$item_identifier := "item_id")
+}
+
+# ppmc helpers -----------------------------------------------------------------
+# Number of respondents with each possible raw score (0 to `max_score`) in each
+# posterior draw. Responses are 0/1, so a respondent's raw score is the number
+# of responses equal to 1. `post` has one row per response per draw, so
+# `tabulate()` is used instead of grouped summaries for speed.
+raw_score_counts <- function(resp, draw, score, max_score) {
+  draws <- sort(unique(draw))
+  num_draws <- length(draws)
+  num_resp <- max(resp)
+  num_scores <- max_score + 1L
+  draw_index <- match(draw, draws)
+
+  # raw score for each respondent in each draw
+  correct <- score == 1
+  raw_score <- tabulate(
+    (draw_index[correct] - 1L) * num_resp + resp[correct],
+    nbins = num_draws * num_resp
+  )
+
+  # only respondents with observed responses are counted
+  observed <- rep(tabulate(resp, nbins = num_resp) > 0, times = num_draws)
+  score_index <- rep(seq_len(num_draws) - 1L, each = num_resp) *
+    num_scores +
+    raw_score +
+    1L
+  n <- tabulate(score_index[observed], nbins = num_draws * num_scores)
+
+  tibble::tibble(
+    .draw = rep(draws, each = num_scores),
+    raw_score = rep(as.double(0:max_score), times = num_draws),
+    n = n
+  )
+}
+
+# Column index of the maximum value in each row of `x`, with exact ties broken
+# at random. Unlike `max.col(ties.method = "random")`, values that are only
+# close to the maximum are not treated as ties.
+which_max_random <- function(x) {
+  is_max <- x == do.call(pmax, unname(as.data.frame(x)))
+  index <- max.col(is_max, ties.method = "first")
+
+  tied <- which(rowSums(is_max) > 1)
+  index[tied] <- vapply(
+    tied,
+    function(i) {
+      cols <- which(is_max[i, ])
+      cols[sample.int(length(cols), 1)]
+    },
+    integer(1)
+  )
+
+  index
 }

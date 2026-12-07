@@ -1,12 +1,14 @@
 profile_labels <- function(model_spec) {
-  create_profiles(model_spec) |>
-    tibble::rowid_to_column(var = "class_id") |>
-    tidyr::pivot_longer(cols = -"class_id") |>
-    dplyr::summarize(
-      class = paste0("[", paste(.data$value, collapse = ","), "]"),
-      .by = "class_id"
-    ) |>
-    dplyr::arrange("class_id")
+  profiles <- create_profiles(model_spec)
+  tibble::tibble(
+    class_id = seq_len(nrow(profiles)),
+    class = format_profiles(profiles)
+  )
+}
+
+# Label each row of a data frame of attribute patterns, e.g., "[0,1,1]".
+format_profiles <- function(profiles, sep = ",") {
+  paste0("[", do.call(paste, c(unname(as.list(profiles)), sep = sep)), "]")
 }
 
 extract_class_probs <- function(model, gq) {
@@ -31,16 +33,16 @@ extract_attr_probs <- function(model, gq) {
     tibble::rowid_to_column(var = "resp_id")
 }
 
-calculate_probs <- function(model, gq, resp_id) {
+calculate_probs <- function(model, gq, resp_id, resp_names) {
   class_probs <- extract_class_probs(model, gq) |>
     dplyr::mutate(
-      resp_id = names(model@data$respondent_names)[.data$resp_id]
+      resp_id = names(resp_names)[.data$resp_id]
     ) |>
     dplyr::rename(!!resp_id := "resp_id")
 
   attr_probs <- extract_attr_probs(model, gq) |>
     dplyr::mutate(
-      resp_id = names(model@data$respondent_names)[.data$resp_id]
+      resp_id = names(resp_names)[.data$resp_id]
     ) |>
     dplyr::rename(!!resp_id := "resp_id")
 
@@ -72,7 +74,7 @@ calculate_probs_summary <- function(res_list, probs, method, resp_id) {
 
 summarize_probs <- function(res, probs, method, id) {
   summary_names <- colnames(res)[
-    !grepl(glue::glue("{id}|chain|iteration|draw"), colnames(res))
+    !grepl(paste0(id, "|chain|iteration|draw"), colnames(res))
   ]
   type <- dplyr::if_else(
     all(grepl("\\[[0-1,]+\\]", summary_names)),
@@ -106,4 +108,39 @@ summarize_rvar <- function(rv, probs, method) {
     )
   ) |>
     tidyr::unnest("bounds")
+}
+
+check_score_probs <- function(
+  estimates,
+  probs,
+  method,
+  hint,
+  call = rlang::caller_env()
+) {
+  if (S7::S7_inherits(method, optim)) {
+    return(invisible(TRUE))
+  }
+
+  stored <- grep(
+    "%$",
+    colnames(estimates$class_probabilities),
+    value = TRUE
+  )
+  requested <- paste0(probs * 100, "%")
+  if (identical(stored, requested)) {
+    return(invisible(TRUE))
+  }
+
+  cli::cli_warn(
+    c(
+      "!" = paste(
+        "The stored respondent estimates were calculated with different",
+        "{.arg probs} than the ones requested."
+      ),
+      "i" = "Returning the stored results.",
+      "i" = hint
+    ),
+    call = call
+  )
+  invisible(FALSE)
 }

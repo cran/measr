@@ -1,12 +1,21 @@
 #' Maximum likelihood based information criteria
 #'
+#' @description
 #' Calculate information criteria for diagnostic models not estimated with full
 #' Markov chain Monte Carlo (i.e., with `method = "optim"`). Available
 #' information include the Akaike information criterion (AIC; Akaike, 1973) and
 #' the Bayesian information criterion (BIC; Schwarz, 1978).
 #'
+#' # Methods
+#' `aic()` and `bic()` are S7 generics with methods available for the
+#' following classes:
+#'
+#' `aic()`: `r doclisting::methods_list("aic")`
+#'
+#' `bic()`: `r doclisting::methods_list("bic")`
+#'
 #' @param x A [measrdcm][dcm_estimate()] object estimated with
-#'   `backend = "optim"`.
+#'   `method = "optim"`.
 #' @param ... Unused.
 #' @param force If the criterion has already been added to the
 #'   model object with [add_criterion()], should it be recalculated. Default is
@@ -56,28 +65,18 @@ S7::method(aic, measrdcm) <- function(x, force = FALSE) {
   }
 
   if (!S7::S7_inherits(x@method, optim)) {
+    arg <- rlang::caller_arg(x) # nolint: object_usage_linter.
     cli::cli_abort(
-      glue::glue(
-        "{{.arg {rlang::caller_arg(x)}}} must be a model estimated ",
-        "with {{.code method = \"optim\"}} to calculate the AIC"
+      paste(
+        "{.arg {arg}} must be a model estimated with",
+        "{.code method = \"optim\"} to calculate the AIC"
       )
     )
   }
 
   log_lik <- loglik(model = x)
 
-  num_params <- get_draws(x) |>
-    posterior::subset_draws(variable = c("log_Vc", "pi"), exclude = TRUE) |>
-    posterior::as_draws_df() |>
-    tibble::as_tibble() |>
-    dplyr::select(-c(".chain", ".iteration", ".draw")) |>
-    tidyr::pivot_longer(
-      cols = dplyr::everything(),
-      names_to = "param",
-      values_to = "value"
-    ) |>
-    nrow() -
-    1
+  num_params <- count_free_params(x)
 
   (-2 * log_lik) + (2 * num_params)
 }
@@ -88,30 +87,31 @@ S7::method(bic, measrdcm) <- function(x, force = FALSE) {
   }
 
   if (!S7::S7_inherits(x@method, optim)) {
+    arg <- rlang::caller_arg(x) # nolint: object_usage_linter.
     cli::cli_abort(
-      glue::glue(
-        "{{.arg {rlang::caller_arg(x)}}} must be a model estimated ",
-        "with {{.code method = \"optim\"}} to calculate the BIC"
+      paste(
+        "{.arg {arg}} must be a model estimated with",
+        "{.code method = \"optim\"} to calculate the BIC"
       )
     )
   }
 
   log_lik <- loglik(model = x)
 
-  num_params <- get_draws(x) |>
-    posterior::subset_draws(variable = c("log_Vc", "pi"), exclude = TRUE) |>
-    posterior::as_draws_df() |>
-    tibble::as_tibble() |>
-    dplyr::select(-c(".chain", ".iteration", ".draw")) |>
-    tidyr::pivot_longer(
-      cols = dplyr::everything(),
-      names_to = "param",
-      values_to = "value"
-    ) |>
-    nrow() -
-    1
+  num_params <- count_free_params(x)
 
   n <- length(x@data$respondent_names)
 
   (-2 * log_lik) + (log(n) * num_params)
+}
+
+# utilities --------------------------------------------------------------------
+# Count the free parameters of an optimized model. Transformed parameters that
+# are not freely estimated (`log_Vc`, `pi`) and the log density (`lp__`, which
+# is returned by cmdstanr but not rstan) are excluded. One is subtracted for the
+# sum-to-one constraint on the structural parameters (`Vc`).
+count_free_params <- function(model) {
+  vars <- posterior::variables(get_draws(model))
+  base_vars <- sub("\\[.*$", "", vars)
+  sum(!base_vars %in% c("log_Vc", "pi", "lp__")) - 1
 }
